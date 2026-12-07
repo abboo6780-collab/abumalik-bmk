@@ -1,0 +1,7 @@
+users.db
+*.db
+*.save*
+app_backup*
+app_before*
+__pycache__/
+.env
