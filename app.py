@@ -28,6 +28,11 @@ def db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(messages)")]
+
+    if "status" not in columns:
+        conn.execute("ALTER TABLE messages ADD COLUMN status TEXT DEFAULT 'sent'")
+
     conn.commit()
     return conn
 
