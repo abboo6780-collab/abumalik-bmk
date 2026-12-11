@@ -103,7 +103,7 @@ header{background:#075e46;color:white;padding:15px}
 .msg{background:#fff;padding:12px;margin:10px 0;border-radius:12px 12px 12px 3px;text-align:right;box-shadow:0 1px 2px #bbb;overflow-wrap:anywhere}.mine{background:#d9fdd3;margin-right:35px;border-radius:12px 12px 3px 12px}.theirs{background:#fff;margin-left:35px}
 input{width:70%;padding:12px;border:1px solid #ccc;border-radius:20px}
 button{padding:12px 20px;background:#087e5b;color:white;border:0;border-radius:20px}
-a{color:#087e5b}
+a{color:#087e5b}.tick{display:inline-block;margin:5px;color:#8696a0;font-weight:bold}.tick.read{color:#168bd2}
 </style>
 </head>
 <body>
@@ -113,7 +113,7 @@ a{color:#087e5b}
 <a href="/">العودة للمستخدمين</a>
 <div id="messages">
 {% for m in history %}
-<div class="msg {{ 'mine' if m['sender'] == email else 'theirs' }}"><b>{{ m['sender'] }}</b><br>{{ m['message'] }}</div>
+<div class="msg {{ 'mine' if m['sender'] == email else 'theirs' }}"><b>{{ m['sender'] }}</b><br>{{ m['message'] }}{% if m['sender'] == email %}<span class="tick {{ m['status'] }}" data-message-id="{{ m['id'] }}">{{ '✓' if m['status'] == 'sent' else '✓✓' }}</span>{% endif %}</div>
 {% endfor %}
 </div>
 <input id="text" placeholder="اكتب رسالتك">
@@ -128,20 +128,47 @@ const myEmail = {{ email|tojson }};
 
 socket.on("connect", () => {
     socket.emit("join");
+    socket.emit("messages_read", {sender: recipient});
 });
 
 socket.on("new_message", data => {
     const box = document.getElementById("messages");
     const item = document.createElement("div");
-    item.className = "msg";
+    item.className = "msg " + (data.sender === myEmail ? "mine" : "theirs");
+
     const sender = document.createElement("b");
     sender.textContent = data.sender;
     const content = document.createElement("div");
     content.textContent = data.message;
     item.appendChild(sender);
     item.appendChild(content);
+
+    if (data.sender === myEmail) {
+        const tick = document.createElement("span");
+        tick.className = "tick sent";
+        tick.dataset.messageId = data.id;
+        tick.textContent = "✓";
+        item.appendChild(tick);
+    } else {
+        socket.emit("message_delivered", {message_id: data.id});
+
+        if (data.sender === recipient) {
+            socket.emit("messages_read", {sender: data.sender});
+        }
+    }
+
     box.appendChild(item);
     box.scrollTop = box.scrollHeight;
+});
+
+socket.on("status_update", data => {
+    const tick = document.querySelector(
+        '[data-message-id="' + data.id + '"]'
+    );
+    if (tick) {
+        tick.className = "tick " + data.status;
+        tick.textContent = data.status === "sent" ? "✓" : "✓✓";
+    }
 });
 
 function sendMessage() {
@@ -216,7 +243,7 @@ def chat(recipient):
         conn.close()
         return redirect("/")
     history = conn.execute("""
-        SELECT sender, message FROM messages
+        SELECT id, sender, message, status FROM messages
         WHERE (sender=? AND recipient=?)
         OR (sender=? AND recipient=?)
         ORDER BY id
@@ -247,16 +274,85 @@ def send_message(data):
         conn.close()
         return
 
-    conn.execute(
+    cursor = conn.execute(
         "INSERT INTO messages(sender,recipient,message) VALUES (?,?,?)",
         (sender, recipient, message)
+    )
+    message_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+
+    result = {
+        "id": message_id,
+        "sender": sender,
+        "message": message,
+        "status": "sent"
+    }
+    emit("new_message", result, room="user:" + recipient)
+    emit("new_message", result, room="user:" + sender)
+
+
+@socketio.on("message_delivered")
+def message_delivered(data):
+    recipient = session.get("email")
+    if not recipient:
+        return
+
+    try:
+        message_id = int(data.get("message_id"))
+    except (TypeError, ValueError):
+        return
+
+    conn = db()
+    row = conn.execute(
+        "SELECT sender FROM messages WHERE id=? AND recipient=?",
+        (message_id, recipient)
+    ).fetchone()
+
+    if row:
+        conn.execute(
+            "UPDATE messages SET status='delivered' WHERE id=? AND status='sent'",
+            (message_id,)
+        )
+        conn.commit()
+        emit(
+            "status_update",
+            {"id": message_id, "status": "delivered"},
+            room="user:" + row["sender"]
+        )
+
+    conn.close()
+
+@socketio.on("messages_read")
+def messages_read(data):
+    recipient = session.get("email")
+    if not recipient:
+        return
+
+    sender = str(data.get("sender", "")).strip().lower()
+    if not sender or sender == recipient:
+        return
+
+    conn = db()
+    rows = conn.execute(
+        "SELECT id FROM messages WHERE sender=? AND recipient=? AND status!='read'",
+        (sender, recipient)
+    ).fetchall()
+
+    conn.execute(
+        "UPDATE messages SET status='read' WHERE sender=? AND recipient=?",
+        (sender, recipient)
     )
     conn.commit()
     conn.close()
 
-    result = {"sender": sender, "message": message}
-    emit("new_message", result, room="user:" + recipient)
-    emit("new_message", result, room="user:" + sender)
+    for row in rows:
+        emit(
+            "status_update",
+            {"id": row["id"], "status": "read"},
+            room="user:" + sender
+        )
+
 
 if __name__ == "__main__":
     db().close()
