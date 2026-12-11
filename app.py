@@ -108,7 +108,7 @@ header{background:#075e46;color:white;padding:15px}
 .msg{background:#fff;padding:12px;margin:10px 0;border-radius:12px 12px 12px 3px;text-align:right;box-shadow:0 1px 2px #bbb;overflow-wrap:anywhere}.mine{background:#d9fdd3;margin-right:35px;border-radius:12px 12px 3px 12px}.theirs{background:#fff;margin-left:35px}
 input{width:70%;padding:12px;border:1px solid #ccc;border-radius:20px}
 button{padding:12px 20px;background:#087e5b;color:white;border:0;border-radius:20px}
-a{color:#087e5b}.tick{display:inline-block;margin:5px;color:#8696a0;font-weight:bold}.tick.read{color:#168bd2}
+a{color:#087e5b}.tick{display:inline-block;margin:5px;color:#8696a0;font-weight:bold}.tick.read{color:#168bd2}.sent-time{display:block;font-size:11px;color:#777;margin-top:6px}
 </style>
 </head>
 <body>
@@ -118,7 +118,9 @@ a{color:#087e5b}.tick{display:inline-block;margin:5px;color:#8696a0;font-weight:
 <a href="/">العودة للمستخدمين</a>
 <div id="messages">
 {% for m in history %}
-<div class="msg {{ 'mine' if m['sender'] == email else 'theirs' }}"><b>{{ m['sender'] }}</b><br>{{ m['message'] }}{% if m['sender'] == email %}<span class="tick {{ m['status'] }}" data-message-id="{{ m['id'] }}">{{ '✓' if m['status'] == 'sent' else '✓✓' }}</span>{% endif %}</div>
+<div class="msg {{ 'mine' if m['sender'] == email else 'theirs' }}"><b>{{ m['sender'] }}</b><br>{{ m['message'] }}
+<small class="sent-time">{{ m['sent_at'] }}</small>
+{% if m['sender'] == email %}<span class="tick {{ m['status'] }}" data-message-id="{{ m['id'] }}">{{ '✓' if m['status'] == 'sent' else '✓✓' }}</span>{% endif %}</div>
 {% endfor %}
 </div>
 <input id="text" placeholder="اكتب رسالتك">
@@ -147,6 +149,11 @@ socket.on("new_message", data => {
     content.textContent = data.message;
     item.appendChild(sender);
     item.appendChild(content);
+
+    const sentTime = document.createElement("small");
+    sentTime.className = "sent-time";
+    sentTime.textContent = data.sent_at || "";
+    item.appendChild(sentTime);
 
     if (data.sender === myEmail) {
         const tick = document.createElement("span");
@@ -248,7 +255,9 @@ def chat(recipient):
         conn.close()
         return redirect("/")
     history = conn.execute("""
-        SELECT id, sender, message, status FROM messages
+        SELECT id, sender, message, status,
+        strftime('%d/%m/%Y %H:%M', created_at, '+3 hours') AS sent_at
+        FROM messages
         WHERE (sender=? AND recipient=?)
         OR (sender=? AND recipient=?)
         ORDER BY id
@@ -284,6 +293,10 @@ def send_message(data):
         (sender, recipient, message)
     )
     message_id = cursor.lastrowid
+    sent_at = conn.execute(
+        "SELECT strftime('%d/%m/%Y %H:%M', created_at, '+3 hours') FROM messages WHERE id=?",
+        (message_id,)
+    ).fetchone()[0]
     conn.commit()
     conn.close()
 
@@ -291,7 +304,8 @@ def send_message(data):
         "id": message_id,
         "sender": sender,
         "message": message,
-        "status": "sent"
+        "status": "sent",
+        "sent_at": sent_at
     }
     emit("new_message", result, room="user:" + recipient)
     emit("new_message", result, room="user:" + sender)
